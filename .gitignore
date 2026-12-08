@@ -1,4 +1,4 @@
 /target
 
 # Ignore any wallet files
-wallet.*
+/wallet.*
