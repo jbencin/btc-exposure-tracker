@@ -140,12 +140,12 @@ async fn run(cli: Cli) -> Result<()> {
         })
         .collect::<Result<Vec<Input>>>()?;
 
-    let api_url = match &cli.api_url {
-        Some(url) => url.clone(),
-        None => esplora::default_api_url(network)?.to_string(),
+    let (api_url, api_url_shown) = match &cli.api_url {
+        Some(url) => esplora::parse_api_url(url)?,
+        None => esplora::parse_api_url(esplora::default_api_url(network)?)?,
     };
     if !cli.quiet {
-        eprintln!("Querying {api_url}");
+        eprintln!("Querying {api_url_shown}");
     }
     let client = EsploraClient::new(&api_url)?;
     let scanner = Scanner::new(

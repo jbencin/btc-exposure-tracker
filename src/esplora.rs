@@ -112,7 +112,7 @@ impl EsploraClient {
             .get(url)
             .send()
             .await
-            .map_err(|e| Attempt::Retry(anyhow!(e)))?;
+            .map_err(|e| Attempt::Retry(anyhow!(e.without_url())))?;
         let status = response.status();
         if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
             return Err(Attempt::Retry(anyhow!("server returned {status}")));
@@ -121,14 +121,44 @@ impl EsploraClient {
             let body = response.text().await.unwrap_or_default();
             return Err(Attempt::Fatal(anyhow!(
                 "server returned {status}: {}",
-                body.trim()
+                sanitize(&body)
             )));
         }
-        response
-            .json::<AddressStats>()
-            .await
-            .map_err(|e| Attempt::Fatal(anyhow!(e).context("unexpected response format")))
+        response.json::<AddressStats>().await.map_err(|e| {
+            Attempt::Fatal(anyhow!(e.without_url()).context("unexpected response format"))
+        })
     }
+}
+
+/// Makes server-supplied text safe to print: no control characters (which
+/// could carry terminal escape sequences) and a bounded length.
+fn sanitize(text: &str) -> String {
+    text.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect()
+}
+
+/// Parses an API base URL, returning it alongside a form that is safe to
+/// print: no username, password, query string or fragment.
+pub fn parse_api_url(raw: &str) -> Result<(String, String)> {
+    // The parse error is deliberately not chained to the input, which may
+    // contain credentials.
+    let url = reqwest::Url::parse(raw.trim()).map_err(|e| anyhow!("invalid --api-url: {e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("invalid --api-url: scheme must be http or https");
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| anyhow!("invalid --api-url: no host"))?;
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let display = format!(
+        "{}://{host}{port}{}",
+        url.scheme(),
+        url.path().trim_end_matches('/')
+    );
+    Ok((raw.trim().to_string(), display))
 }
 
 enum Attempt {
@@ -183,5 +213,27 @@ mod tests {
         assert_eq!(stats.balance_sat(), 3700);
         assert!(stats.has_unconfirmed());
         assert!(!AddressStats::default().is_used());
+    }
+
+    #[test]
+    fn server_text_is_stripped_of_escapes_and_truncated() {
+        assert_eq!(
+            sanitize("  \x1b[31mbad\x07\r\n address \n"),
+            "[31mbad address"
+        );
+        assert_eq!(sanitize(&"x".repeat(5000)).len(), 200);
+    }
+
+    #[test]
+    fn api_url_display_hides_credentials() {
+        let (raw, shown) =
+            parse_api_url("https://user:hunter2@node.example:3000/api/?token=abc#frag").unwrap();
+        assert!(raw.contains("hunter2"));
+        assert_eq!(shown, "https://node.example:3000/api");
+        let err = parse_api_url("ftp://user:hunter2@host/")
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("hunter2"), "{err}");
+        assert!(parse_api_url("not a url").is_err());
     }
 }
